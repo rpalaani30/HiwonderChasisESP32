@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chassis Joystick</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: system-ui, sans-serif;
+      background: #10151b;
+      color: #f5f7fa;
+    }
+    body {
+      min-height: 100vh;
+      margin: 0;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(circle at top, #253748, #10151b 55%);
+    }
+    main {
+      width: min(92vw, 440px);
+      text-align: center;
+    }
+    h1 { margin-bottom: .25rem; }
+    .hint { color: #aebbc7; margin-top: 0; }
+    .pad {
+      display: grid;
+      grid-template: repeat(3, 7rem) / repeat(3, 7rem);
+      gap: .75rem;
+      justify-content: center;
+      margin: 2rem 0;
+      touch-action: none;
+    }
+    button {
+      border: 0;
+      border-radius: 1.25rem;
+      background: #2c8fda;
+      color: white;
+      font: 700 1rem system-ui, sans-serif;
+      cursor: pointer;
+      box-shadow: 0 .4rem 0 #155b91;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    button[data-control] { font-size: 2rem; }
+    button.active {
+      transform: translateY(.3rem);
+      background: #4bb2ff;
+      box-shadow: 0 .1rem 0 #155b91;
+    }
+    #forward { grid-area: 1 / 2; }
+    #left { grid-area: 2 / 1; }
+    #right { grid-area: 2 / 3; }
+    #backward { grid-area: 3 / 2; }
+    #stop {
+      grid-area: 2 / 2;
+      background: #d84b4b;
+      box-shadow: 0 .4rem 0 #8e2929;
+    }
+    #status {
+      min-height: 1.5rem;
+      color: #8de5ad;
+      font-weight: 700;
+    }
+    #status.error { color: #ff8c8c; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Chassis Joystick</h1>
+    <p class="hint">Hold a direction button. Combine arrows to turn while moving.</p>
+    <div class="pad" aria-label="Car controls">
+      <button id="forward" data-control="forward" aria-label="Move forward">▲</button>
+      <button id="left" data-control="left" aria-label="Steer left">◀</button>
+      <button id="stop" type="button">STOP</button>
+      <button id="right" data-control="right" aria-label="Steer right">▶</button>
+      <button id="backward" data-control="backward" aria-label="Move backward">▼</button>
+    </div>
+    <p id="status">Ready</p>
+  </main>
+  <script>
+    const active = new Set();
+    const statusElement = document.getElementById("status");
+    let lastCommand = "";
+
+    function command() {
+      return {
+        throttle: active.has("forward") ? 1 : active.has("backward") ? -1 : 0,
+        steer: active.has("left") ? -1 : active.has("right") ? 1 : 0
+      };
+    }
+
+    async function sendCommand(force = false) {
+      const next = command();
+      const key = JSON.stringify(next);
+      if (!force && key === lastCommand) return;
+      lastCommand = key;
+
+      try {
+        const response = await fetch("/api/control", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: key
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Control request failed");
+        statusElement.textContent = next.throttle || next.steer ? "Moving" : "Stopped";
+        statusElement.classList.remove("error");
+      } catch (error) {
+        statusElement.textContent = error.message;
+        statusElement.classList.add("error");
+      }
+    }
+
+    function stop() {
+      active.clear();
+      document.querySelectorAll("button[data-control]").forEach(button => {
+        button.classList.remove("active");
+      });
+      sendCommand(true);
+    }
+
+    document.querySelectorAll("button[data-control]").forEach(button => {
+      const control = button.dataset.control;
+      button.addEventListener("pointerdown", event => {
+        event.preventDefault();
+        button.setPointerCapture(event.pointerId);
+        active.add(control);
+        button.classList.add("active");
+        sendCommand();
+      });
+      const release = () => {
+        active.delete(control);
+        button.classList.remove("active");
+        sendCommand();
+      };
+      button.addEventListener("pointerup", release);
+      button.addEventListener("pointercancel", release);
+      button.addEventListener("lostpointercapture", release);
+    });
+
+    const keys = {
+      ArrowUp: "forward",
+      ArrowDown: "backward",
+      ArrowLeft: "left",
+      ArrowRight: "right"
+    };
+    window.addEventListener("keydown", event => {
+      if (!(event.key in keys) || event.repeat) return;
+      event.preventDefault();
+      active.add(keys[event.key]);
+      document.querySelector(`[data-control="${keys[event.key]}"]`).classList.add("active");
+      sendCommand();
+    });
+    window.addEventListener("keyup", event => {
+      if (!(event.key in keys)) return;
+      active.delete(keys[event.key]);
+      document.querySelector(`[data-control="${keys[event.key]}"]`).classList.remove("active");
+      sendCommand();
+    });
+    document.getElementById("stop").addEventListener("click", stop);
+    window.addEventListener("blur", stop);
+    window.addEventListener("pagehide", () => {
+      navigator.sendBeacon("/api/control", new Blob(
+        ['{"throttle":0,"steer":0}'],
+        {type: "application/json"}
+      ));
+    });
+    setInterval(() => sendCommand(true), 250);
+  </script>
+</body>
+</html>
